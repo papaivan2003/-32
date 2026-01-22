@@ -1,0 +1,3 @@
+D := D or C and B;
+A := D or C and B;
+M := D or C and B;

@@ -1,0 +1,39 @@
+# Повторный импорт библиотек
+import matplotlib.pyplot as plt
+import networkx as nx
+
+# Создание графа для второго уровня
+G_second_level = nx.DiGraph()
+
+# Процессы второго уровня
+second_level_processes = [
+    "Data Collection",
+    "Data Analysis",
+    "Fault Prediction",
+    "Control Signal Generation",
+    "Operator Notification"
+]
+
+# Связи между процессами (упрощенная последовательность)
+edges = [
+    ("Data Collection", "Data Analysis"),
+    ("Data Analysis", "Fault Prediction"),
+    ("Fault Prediction", "Control Signal Generation"),
+    ("Control Signal Generation", "Operator Notification")
+]
+
+# Добавление узлов и связей
+G_second_level.add_nodes_from(second_level_processes)
+G_second_level.add_edges_from(edges)
+
+# Расположение узлов
+pos_second_level = nx.spring_layout(G_second_level)
+
+# Визуализация
+plt.figure(figsize=(10, 6))
+nx.draw(
+    G_second_level, pos_second_level, with_labels=True, node_size=3000,
+    node_color="lightgreen", font_size=10, font_weight="bold", edge_color="black", arrowsize=15
+)
+plt.title("IDEF3 Diagram: Second-Level Processes", fontsize=14)
+plt.show()

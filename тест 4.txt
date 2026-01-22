@@ -1,0 +1,2 @@
+k := z xor w;
+a := (x and y and k) or (z xor w) or (x and y) and (z xor w);

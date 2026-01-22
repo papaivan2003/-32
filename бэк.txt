@@ -1,0 +1,480 @@
+#include <iostream>
+#include <fstream>
+#include <regex>
+#include <string>
+#include <vector>
+#include <stack>
+#include <sstream>
+#include <stdexcept>
+#include <memory>
+#include <set>
+#include <tuple>
+#include <map>
+
+// Структура для токенов
+struct Token {
+    int line_number;
+    std::string type;
+    std::string value;
+};
+
+// Узел синтаксического дерева
+struct Node {
+    std::string value;
+    std::vector<std::shared_ptr<Node>> children;
+
+    explicit Node(const std::string& value) : value(value) {}
+
+    void add_child(std::shared_ptr<Node> child) {
+        children.push_back(child);
+    }
+
+    void print(int level = 0) const {
+        // Добавляем отступы в зависимости от уровня вложенности
+        std::cout << std::string(level * 2, ' ') << value << std::endl;
+        for (const auto& child : children) {
+            child->print(level + 1); // Увеличиваем уровень вложенности для дочерних узлов
+        }
+    }
+
+};
+
+// Шаблоны токенов
+const std::vector<std::pair<std::regex, std::string>> TOKEN_REGEX = {
+    {std::regex(R"(\btrue\b|\bfalse\b)"), "Логическая константа"},
+    {std::regex(R"(\b(or|xor|and|not)\b)"), "Логический оператор"},
+    {std::regex(R"(:=)"), "Оператор присваивания"},
+    {std::regex(R"([a-zA-Z_]\w*)"), "Идентификатор"},
+    {std::regex(R"(\()"), "Открывающая скобка"},
+    {std::regex(R"(\))"), "Закрывающая скобка"},
+    {std::regex(R"(;)"), "Точка с запятой"}
+};
+
+std::regex INVALID_IDENTIFIER_REGEX(R"(\b\d\w*)");
+
+// Удаление комментариев
+std::string remove_comments(const std::string& line, int line_number) {
+    auto open_braces = std::count(line.begin(), line.end(), '{');
+    auto close_braces = std::count(line.begin(), line.end(), '}');
+
+    if (open_braces != close_braces) {
+        throw std::runtime_error("Незакрытый комментарий в строке " + std::to_string(line_number));
+    }
+
+    return std::regex_replace(line, std::regex(R"(\{.*?\})"), "");
+}
+
+// Лексический анализатор
+std::vector<Token> tokenize(const std::string& line, int line_number) {
+    std::vector<Token> tokens;
+    size_t pos = 0;
+
+    while (pos < line.length()) {
+        bool matched = false;
+        for (const auto& [pattern, token_type] : TOKEN_REGEX) {
+            std::smatch match;
+            std::string subline = line.substr(pos);
+            if (std::regex_search(subline, match, pattern) && match.position() == 0) {
+                tokens.push_back({ line_number, token_type, match.str() });
+                pos += match.length();
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) pos++; // Пропускаем неопознанные символы
+    }
+
+    return tokens;
+}
+
+// Разделение токенов на выражения
+std::vector<std::vector<Token>> split_expressions(const std::vector<Token>& tokens) {
+    std::vector<std::vector<Token>> expressions;
+    std::vector<Token> current_expression;
+
+    for (const auto& token : tokens) {
+        current_expression.push_back(token);
+        if (token.type == "Точка с запятой") {
+            expressions.push_back(current_expression);
+            current_expression.clear();
+        }
+    }
+
+    if (!current_expression.empty()) {
+        throw std::runtime_error("Незавершённое выражение без точки с запятой.");
+    }
+
+    return expressions;
+}
+
+// Синтаксический анализатор
+class SyntaxAnalyzer {
+private:
+    std::vector<Token> tokens;
+    size_t current_index;
+
+    Token current_token() const {
+        if (current_index < tokens.size()) {
+            return tokens[current_index];
+        }
+        return Token{ -1, "", "" }; // Пустой токен
+    }
+
+    void advance() {
+        if (current_index < tokens.size()) {
+            ++current_index;
+        }
+    }
+
+    void expect(const std::string& expected_type) {
+        if (current_token().type != expected_type) {
+            throw std::runtime_error("Ожидался токен типа " + expected_type + ", но получено: " + current_token().type);
+        }
+        advance();
+    }
+
+    std::shared_ptr<Node> parse_E() {
+        auto node = std::make_shared<Node>("E");
+        auto child = parse_D();
+        node->add_child(child);
+        expect("Точка с запятой");
+        return node;
+    }
+
+    std::shared_ptr<Node> parse_D() {
+        auto node = std::make_shared<Node>("D");
+        if (current_token().type == "Идентификатор") {
+            auto id_node = std::make_shared<Node>(current_token().value);
+            node->add_child(id_node);
+            advance();
+            if (current_token().type == "Оператор присваивания") {
+                auto assign_node = std::make_shared<Node>(current_token().value);
+                node->add_child(assign_node);
+                advance();
+                auto child = parse_A();
+                node->add_child(child);
+            }
+            else {
+                throw std::runtime_error("Ожидался оператор присваивания := после идентификатора.");
+            }
+        }
+        else {
+            auto child = parse_A();
+            node->add_child(child);
+        }
+        return node;
+    }
+
+    std::shared_ptr<Node> parse_A() {
+        auto node = std::make_shared<Node>("A");
+        auto child = parse_B();
+        node->add_child(child);
+        while (current_token().value == "or" || current_token().value == "xor") {
+            auto op_node = std::make_shared<Node>(current_token().value);
+            node->add_child(op_node);
+            advance();
+            auto right_child = parse_B();
+            node->add_child(right_child);
+        }
+        return node;
+    }
+
+    std::shared_ptr<Node> parse_B() {
+        auto node = std::make_shared<Node>("B");
+        auto child = parse_C();
+        node->add_child(child);
+        while (current_token().value == "and") {
+            auto op_node = std::make_shared<Node>(current_token().value);
+            node->add_child(op_node);
+            advance();
+            auto right_child = parse_C();
+            node->add_child(right_child);
+        }
+        return node;
+    }
+
+    std::shared_ptr<Node> parse_C() {
+        auto node = std::make_shared<Node>("C");
+        if (current_token().type == "Идентификатор" || current_token().type == "Логическая константа") {
+            node->add_child(std::make_shared<Node>(current_token().value));
+            advance();
+        }
+        else if (current_token().value == "not") {
+            auto not_node = std::make_shared<Node>(current_token().value);
+            node->add_child(not_node);
+            advance();
+            auto child = parse_C();
+            node->add_child(child);
+        }
+        else if (current_token().value == "(") {
+            advance();
+            auto child = parse_A();
+            node->add_child(child);
+            expect("Закрывающая скобка");
+        }
+        else {
+            throw std::runtime_error("Неожиданный токен: " + current_token().value);
+        }
+        return node;
+    }
+
+public:
+    SyntaxAnalyzer(const std::vector<Token>& tokens) : tokens(tokens), current_index(0) {}
+
+    std::shared_ptr<Node> analyze() {
+        return parse_E();
+    }
+};
+
+
+// Триады
+struct Triad {
+    std::string op;    // Оператор
+    std::string arg1;  // Первый аргумент
+    std::string arg2;  // Второй аргумент
+    std::string result; // Результат
+};
+
+// Генерация триад
+// Генерация триад из токенов
+void generate_triads(const std::vector<Token>& tokens, std::vector<Triad>& triads) {
+    std::stack<std::string> operands;
+    std::stack<std::string> operators;
+    int temp_var_counter = 1;
+
+    auto get_temp_var = [&]() {
+        return "^" + std::to_string(temp_var_counter++);
+        };
+
+    for (const auto& token : tokens) {
+        if (token.type == "Идентификатор" || token.type == "Логическая константа") {
+            operands.push(token.value);
+        }
+        else if (token.type == "Логический оператор" || token.value == ":=") {
+            operators.push(token.value);
+        }
+        else if (token.type == "Закрывающая скобка") {
+            while (!operators.empty() && operators.top() != "(") {
+                std::string op = operators.top(); operators.pop();
+                std::string right = operands.top(); operands.pop();
+                std::string left = operands.top(); operands.pop();
+                std::string temp = get_temp_var();
+                triads.push_back({ op, left, right, temp });
+                operands.push(temp);
+            }
+            if (!operators.empty() && operators.top() == "(") {
+                operators.pop();
+            }
+        }
+        else if (token.type == "Открывающая скобка") {
+            operators.push(token.value);
+        }
+    }
+
+    // Завершаем обработку оставшихся операторов
+    while (!operators.empty()) {
+        std::string op = operators.top(); operators.pop();
+        if (op == ":=") {
+            std::string value = operands.top(); operands.pop();
+            std::string target = operands.top(); operands.pop();
+            triads.push_back({ ":=", target, value});
+        }
+        else {
+            std::string right = operands.top(); operands.pop();
+            std::string left = operands.top(); operands.pop();
+            std::string temp = get_temp_var();
+            triads.push_back({ op, left, right, temp });
+            operands.push(temp);
+        }
+    }
+}
+
+// Оптимизация триад
+void optimize_triads_folding(const std::vector<Token>& tokens, std::vector<Triad>& triads,
+    std::map<std::tuple<std::string, std::string, std::string>, std::string>& temp_vars,
+    int& temp_var_counter) {
+    std::stack<std::string> operands;
+    std::stack<std::string> operators;
+
+    auto get_temp_var = [&]() {
+        return "^" + std::to_string(temp_var_counter++);
+        };
+
+    for (const auto& token : tokens) {
+        if (token.type == "Идентификатор" || token.type == "Логическая константа") {
+            operands.push(token.value);
+        }
+        else if (token.type == "Логический оператор" || token.value == ":=") {
+            operators.push(token.value);
+        }
+        else if (token.type == "Закрывающая скобка") {
+            while (!operators.empty() && operators.top() != "(") {
+                std::string op = operators.top(); operators.pop();
+                std::string right = operands.top(); operands.pop();
+                std::string left = operands.top(); operands.pop();
+
+                auto expression = std::make_tuple(op, left, right);
+
+                if (temp_vars.find(expression) != temp_vars.end()) {
+                    operands.push(temp_vars[expression]);
+                }
+                else {
+                    std::string temp = get_temp_var();
+                    triads.push_back({ op, left, right, temp });
+                    temp_vars[expression] = temp;
+                    operands.push(temp);
+                }
+            }
+            if (!operators.empty() && operators.top() == "(") {
+                operators.pop();
+            }
+        }
+        else if (token.type == "Открывающая скобка") {
+            operators.push(token.value);
+        }
+    }
+
+    while (!operators.empty()) {
+        std::string op = operators.top(); operators.pop();
+        if (op == ":=") {
+            std::string value = operands.top(); operands.pop();
+            std::string target = operands.top(); operands.pop();
+            triads.push_back({ ":=", target, value });
+        }
+        else {
+            std::string right = operands.top(); operands.pop();
+            std::string left = operands.top(); operands.pop();
+            auto expression = std::make_tuple(op, left, right);
+
+            if (temp_vars.find(expression) != temp_vars.end()) {
+                operands.push(temp_vars[expression]);
+            }
+            else {
+                std::string temp = get_temp_var();
+                triads.push_back({ op, left, right, temp });
+                temp_vars[expression] = temp;
+                operands.push(temp);
+            }
+        }
+    }
+}
+
+// Исключение лишних операций
+#include <set> // Добавляем заголовочный файл для std::set
+#include <tuple> // Для std::make_tuple
+
+void remove_redundant_operations(std::vector<Triad>& triads) {
+    // Хранение уникальных триад для проверки повторов
+    std::set<std::tuple<std::string, std::string, std::string>> unique_expressions;
+
+    triads.erase(
+        std::remove_if(triads.begin(), triads.end(), [&](const Triad& t) {
+            // Условие 1: Удаление тривиальных присваиваний x := x
+            if (t.op == "ASSIGN" && t.arg1 == t.result) {
+                return true;
+            }
+
+            // Условие 2: Удаление повторяющихся выражений
+            auto expression = std::make_tuple(t.op, t.arg1, t.arg2);
+            if (unique_expressions.find(expression) != unique_expressions.end()) {
+                return true; // Выражение уже есть — удаляем
+            }
+
+            // Добавляем новое выражение в множество уникальных
+            unique_expressions.insert(expression);
+            return false;
+            }),
+        triads.end());
+}
+
+
+int main(int argc, char* argv[]) {
+    setlocale(LC_ALL, "RUS");
+
+    if (argc < 2) {
+        std::cerr << "Ошибка: Не указан входной файл." << std::endl;
+        return 1;
+    }
+
+    std::ifstream file(argv[1]);
+    if (!file.is_open()) {
+        std::cerr << "Ошибка: Не удалось открыть файл." << std::endl;
+        return 1;
+    }
+    //std::ifstream file("C:/Users/andpm/Semestr7/ИСИС/Генерация и оптимизация/7.txt");
+
+    std::vector<Token> tokens;
+    std::string line;
+    int line_number = 1;
+
+    try {
+        while (std::getline(file, line)) {
+            if (line.empty()) {
+                line_number++;
+                continue;
+            }
+            auto line_tokens = tokenize(line, line_number);
+            tokens.insert(tokens.end(), line_tokens.begin(), line_tokens.end());
+            line_number++;
+        }
+
+        // Вывод токенов
+        for (const auto& token : tokens) {
+            std::cout << token.line_number << "," << token.type << "," << token.value << std::endl;
+        }
+
+        // Синтаксический анализ
+        SyntaxAnalyzer analyzer(tokens);
+        auto syntax_tree = analyzer.analyze();
+
+
+        // Вывод дерева
+        std::cout << "TREE:" << std::endl;
+        syntax_tree->print();
+       
+        // Генерация триад
+        std::vector<Triad> triads;
+        generate_triads(tokens, triads);
+
+        // Вывод триад
+        std::cout << "Исходные триады:\n";
+        for (const auto& triad : triads) {
+            std::cout << triad.op << " [" << triad.arg1 << " " << triad.arg2 << "] " << triad.result << std::endl;
+        }
+
+        auto expressions = split_expressions(tokens);
+        std::vector<Triad> triads1;
+        std::map<std::tuple<std::string, std::string, std::string>, std::string> temp_vars;
+        int temp_var_counter = 1;
+
+
+        // Оптимизация
+        for (const auto& expr_tokens : expressions) {
+            optimize_triads_folding(expr_tokens, triads1, temp_vars, temp_var_counter);
+        }
+        std::cout << "\nПосле оптимизации:\n";
+        for (const auto& triad : triads1) {
+            std::cout << triad.op << " [" << triad.arg1 << ", " << triad.arg2 << "] " << triad.result << std::endl;
+        }
+        
+
+        // Оптимизация
+        /*optimize_triads_folding(triads);
+        std::cout << "\nПосле свёртки:\n";
+        for (const auto& triad : triads) {
+            std::cout << triad.op << " " << triad.arg1 << " " << triad.arg2 << " -> " << triad.result << std::endl;
+        }*/
+
+        /*remove_redundant_operations(triads);
+        std::cout << "\nПосле оптимизации:\n";
+        for (const auto& triad : triads) {
+            std::cout << triad.op << " [" << triad.arg1 << " " << triad.arg2 << "] -> " << triad.result << std::endl;
+        }*/
+    }
+    catch (const std::exception& e) {
+        std::cerr << "Ошибка: " << e.what() << std::endl;
+        return 1;
+    }
+
+    return 0;
+}
